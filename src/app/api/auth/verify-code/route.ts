@@ -55,7 +55,8 @@ export async function POST(req: Request) {
     });
 
     if (!user) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 });
+      recordFailedAttempt(lockoutKey, 5, 15 * 60 * 1000);
+      return NextResponse.json({ message: "Invalid verification code or email" }, { status: 400 });
     }
 
     if (user.isVerified) {

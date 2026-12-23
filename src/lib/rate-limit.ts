@@ -6,6 +6,7 @@ interface RateLimitStore {
 }
 
 // Global in-memory storage (persists across hot-reloads via globalThis in Node runtime)
+const MAX_MAP_ENTRIES = 10000;
 const rateLimitMap: Map<string, RateLimitStore> =
   (globalThis as any).__fintrackRateLimitMap || new Map();
 (globalThis as any).__fintrackRateLimitMap = rateLimitMap;
@@ -23,13 +24,13 @@ if (!(globalThis as any).__fintrackRateLimitCleanup) {
 }
 
 export function getClientIp(req: Request | NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
-  }
   const realIp = req.headers.get("x-real-ip");
   if (realIp) {
-    return realIp.trim();
+    return realIp.trim().slice(0, 64);
+  }
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    return forwarded.split(",")[0].trim().slice(0, 64);
   }
   return "127.0.0.1";
 }
@@ -56,6 +57,10 @@ export function checkRateLimit(
   let record = rateLimitMap.get(identifier);
 
   if (!record || record.resetAt <= now) {
+    if (rateLimitMap.size >= MAX_MAP_ENTRIES) {
+      const oldestKey = rateLimitMap.keys().next().value;
+      if (oldestKey) rateLimitMap.delete(oldestKey);
+    }
     record = {
       count: 1,
       resetAt: now + windowMs,
@@ -131,10 +136,18 @@ export function recordFailedAttempt(
 
   if (record.attempts >= maxAttempts) {
     record.lockedUntil = now + lockoutDurationMs;
+    if (failedAttemptsMap.size >= MAX_MAP_ENTRIES && !failedAttemptsMap.has(key)) {
+      const oldestKey = failedAttemptsMap.keys().next().value;
+      if (oldestKey) failedAttemptsMap.delete(oldestKey);
+    }
     failedAttemptsMap.set(key, record);
     return { locked: true, attemptsLeft: 0 };
   }
 
+  if (failedAttemptsMap.size >= MAX_MAP_ENTRIES && !failedAttemptsMap.has(key)) {
+    const oldestKey = failedAttemptsMap.keys().next().value;
+    if (oldestKey) failedAttemptsMap.delete(oldestKey);
+  }
   failedAttemptsMap.set(key, record);
   return { locked: false, attemptsLeft: maxAttempts - record.attempts };
 }

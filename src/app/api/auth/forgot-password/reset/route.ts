@@ -9,8 +9,8 @@ const resetSchema = z
   .object({
     email: z.string().trim().toLowerCase().email("Invalid email address"),
     resetToken: z.string().min(10, "Invalid reset token"),
-    password: z.string().min(6, "Password must be at least 6 characters"),
-    confirmPassword: z.string().min(6, "Please confirm your password"),
+    password: z.string().min(8, "Password must be at least 8 characters"),
+    confirmPassword: z.string().min(8, "Please confirm your password"),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match",
@@ -38,7 +38,10 @@ export async function POST(req: Request) {
     });
 
     if (!user) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 });
+      return NextResponse.json(
+        { message: "Invalid or already used reset session. Please start over." },
+        { status: 400 }
+      );
     }
 
     if (!user.verificationCode) {

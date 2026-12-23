@@ -1,4 +1,7 @@
 import { prisma } from "@/lib/prisma";
+import { generateObject } from "ai";
+import * as z from "zod";
+import { getAIProviderModel } from "@/lib/ai-provider";
 
 export const STANDARD_CATEGORIES = [
   "Food",
@@ -231,8 +234,8 @@ export async function saveLearnedKeywordsBulk(
 }
 
 /**
- * Calls AI in chunked batches with deduplication to classify unknown expense descriptions.
- * Optimized for thousands of entries without token limits or timeouts.
+ * Calls AI in chunked batches with deduplication via Vercel AI SDK (generateObject)
+ * to classify unknown expense descriptions.
  */
 export async function batchClassifyWithAI(
   items: Array<{ index: number; note: string }>,
@@ -242,40 +245,15 @@ export async function batchClassifyWithAI(
   const results = new Map<number, { category: string; extractedKeyword: string }>();
   if (items.length === 0) return results;
 
-  const openAiKey = process.env.OPENAI_API_KEY?.trim();
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
-
-  // If no AI key configured, return fallback
-  if (!openAiKey && !openRouterKey) {
+  const aiConfig = getAIProviderModel();
+  if (!aiConfig) {
     for (const item of items) {
       results.set(item.index, { category: "Other", extractedKeyword: item.note });
     }
     return results;
   }
 
-  // Configure endpoint & model (Defaults to high-speed google/gemini-2.0-flash-exp:free)
-  let endpoint = "https://openrouter.ai/api/v1/chat/completions";
-  const apiKey = openRouterKey || openAiKey || "";
-  let model = process.env.AI_MODEL?.trim() || "openrouter/free";
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
-  };
-
-  if (openRouterKey) {
-    endpoint = "https://openrouter.ai/api/v1/chat/completions";
-    headers["HTTP-Referer"] = "https://fintrack.app";
-    headers["X-Title"] = "FinTrack Categorizer";
-  } else if (openAiKey) {
-    endpoint = "https://api.openai.com/v1/chat/completions";
-    if (!process.env.AI_MODEL) {
-      model = "gpt-4o-mini";
-    }
-  }
-
   // 1. DEDUPLICATION: Map unique notes to their respective item indices
-  // This drastically cuts down LLM calls when 2000 entries share common merchants.
   const noteToIndices = new Map<string, number[]>();
   for (const item of items) {
     const cleanNote = item.note.toLowerCase().trim();
@@ -295,82 +273,52 @@ export async function batchClassifyWithAI(
     chunks.push(uniqueNotes.slice(i, i + CHUNK_SIZE));
   }
 
-  const systemPrompt = `You are a finance assistant. Categorize each expense description into the single most appropriate category from the allowed list:
+  const classificationSchema = z.object({
+    items: z.array(
+      z.object({
+        description: z.string(),
+        category: z.string(),
+        keyword: z.string(),
+      })
+    ),
+  });
+
+  const systemPrompt = `You are a finance assistant for an Indian Rupee (₹) expense tracker.
+Categorize each expense description into the single most appropriate category from the allowed list:
 Allowed Categories: ${JSON.stringify(availableCategories)}
 
-For each item, also extract the core merchant or expense keyword (e.g., from 'sagar ratna dinner' extract 'sagar ratna'; from 'uber ride to office' extract 'uber'; from 'bought fresh fruits' extract 'fruits').
+For each item, also extract the core merchant or expense keyword (e.g., from 'sagar ratna dinner' extract 'sagar ratna'; from 'uber ride to office' extract 'uber'; from 'bought fresh fruits' extract 'fruits').`;
 
-Return ONLY a strict JSON array with NO markdown backticks:
-[
-  { "description": "exact description text", "category": "CategoryName", "keyword": "extracted keyword" }
-]`;
-
-  // Helper to process a single chunk
   const processChunk = async (chunkNotes: string[]) => {
     try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: `Categorize these items:\n${JSON.stringify(chunkNotes)}` },
-          ],
-          temperature: 0.1,
-          max_tokens: 3000,
-        }),
-        signal: AbortSignal.timeout(25000),
+      const { object } = await generateObject({
+        model: aiConfig.model,
+        schema: classificationSchema,
+        system: systemPrompt,
+        prompt: `Categorize these items:\n${JSON.stringify(chunkNotes)}`,
+        temperature: 0.1,
+        abortSignal: AbortSignal.timeout(25000),
       });
 
-      if (!response.ok) {
-        console.warn(`AI categorization chunk returned HTTP ${response.status}. Using fallback.`);
-        for (const note of chunkNotes) {
-          const indices = noteToIndices.get(note) || [];
-          for (const idx of indices) {
-            results.set(idx, { category: "Other", extractedKeyword: note });
-          }
+      for (const entry of object.items) {
+        const entryDesc = (entry.description || "").toLowerCase().trim();
+        const matchedCategory = availableCategories.includes(entry.category) ? entry.category : "Other";
+        const extractedKeyword = (entry.keyword || "").toLowerCase().trim() || entryDesc;
+
+        if (extractedKeyword && extractedKeyword.length >= 2 && matchedCategory !== "Other") {
+          learnedKeywordsToSave.push({ keyword: extractedKeyword, category: matchedCategory });
         }
-        return;
-      }
 
-      const json = await response.json();
-      const content = json.choices?.[0]?.message?.content?.trim();
-      if (!content) return;
-
-      // Extract JSON array robustly
-      let cleaned = content.replace(/^```json\s*/i, "").replace(/^```\s*/, "").replace(/\s*```$/, "");
-      const firstBracket = cleaned.indexOf("[");
-      const lastBracket = cleaned.lastIndexOf("]");
-      if (firstBracket !== -1 && lastBracket !== -1 && lastBracket > firstBracket) {
-        cleaned = cleaned.substring(firstBracket, lastBracket + 1);
-      }
-
-      const parsed = JSON.parse(cleaned);
-
-      if (Array.isArray(parsed)) {
-        for (const entry of parsed) {
-          const entryDesc = (entry.description || "").toLowerCase().trim();
-          const matchedCategory = availableCategories.includes(entry.category) ? entry.category : "Other";
-          const extractedKeyword = (entry.keyword || "").toLowerCase().trim() || entryDesc;
-
-          if (extractedKeyword && extractedKeyword.length >= 2 && matchedCategory !== "Other") {
-            learnedKeywordsToSave.push({ keyword: extractedKeyword, category: matchedCategory });
-          }
-
-          // Map back to all lines matching this note
-          const indices = noteToIndices.get(entryDesc) || [];
-          for (const idx of indices) {
-            results.set(idx, {
-              category: matchedCategory,
-              extractedKeyword,
-            });
-          }
+        const indices = noteToIndices.get(entryDesc) || [];
+        for (const idx of indices) {
+          results.set(idx, {
+            category: matchedCategory,
+            extractedKeyword,
+          });
         }
       }
     } catch (err) {
       console.warn("AI categorization chunk error:", err);
-      // Fallback for this chunk
       for (const note of chunkNotes) {
         const indices = noteToIndices.get(note) || [];
         for (const idx of indices) {
@@ -400,4 +348,120 @@ Return ONLY a strict JSON array with NO markdown backticks:
   }
 
   return results;
+}
+
+export interface ExtractedNaturalExpense {
+  date: string;
+  amount: number;
+  category: string;
+  note: string;
+  raw: string;
+  extractedKeyword: string;
+}
+
+/**
+ * Extracts structured financial expenses from natural language sentences or paragraphs
+ * using Vercel AI SDK (generateObject). Non-financial sentences are strictly ignored.
+ */
+export async function extractNaturalLanguageExpenses(
+  lines: string[],
+  availableCategories: string[],
+  userId: string
+): Promise<ExtractedNaturalExpense[]> {
+  if (lines.length === 0) return [];
+
+  const aiConfig = getAIProviderModel();
+  if (!aiConfig) return [];
+
+  const todayIso = new Date().toISOString().split("T")[0];
+
+  const extractionSchema = z.object({
+    expenses: z.array(
+      z.object({
+        isFinancial: z
+          .boolean()
+          .describe(
+            "True ONLY if the sentence describes a personal finance expense, purchase, payment, bill, or spending. False for greetings, questions, weather, random chat, or non-financial notes."
+          ),
+        date: z
+          .string()
+          .describe(`Resolved date in YYYY-MM-DD format (today is ${todayIso}).`),
+        amount: z
+          .number()
+          .describe("Positive numeric expense amount in Indian Rupees (INR). Use 0 if non-financial."),
+        category: z
+          .string()
+          .describe(`Single best category from: ${availableCategories.join(", ")}`),
+        note: z
+          .string()
+          .describe("Concise, clean expense description or merchant name."),
+        keyword: z
+          .string()
+          .describe("Core lowercase merchant/item keyword for future auto-categorization."),
+        sourceText: z
+          .string()
+          .describe("The original phrase or sentence this expense was extracted from."),
+      })
+    ),
+  });
+
+  // Chunk natural language lines (20 lines per request)
+  const CHUNK_SIZE = 20;
+  const extracted: ExtractedNaturalExpense[] = [];
+  const learnedKeywordsToSave: Array<{ keyword: string; category: string }> = [];
+
+  for (let i = 0; i < lines.length; i += CHUNK_SIZE) {
+    const chunk = lines.slice(i, i + CHUNK_SIZE);
+    try {
+      const { object } = await generateObject({
+        model: aiConfig.model,
+        schema: extractionSchema,
+        system: `You are FinTrack's natural language expense extractor (currency: Indian Rupees ₹ / INR).
+Today's date is ${todayIso}.
+Allowed Categories: ${JSON.stringify(availableCategories)}
+
+Rules:
+1. Extract ONLY genuine personal finance expenses, purchases, bills, or spending.
+2. STRICTLY IGNORE any sentence or line that is NOT related to personal finance or spending (e.g. "hello", "how is the weather", "call mom at 5", random code/chat). Either omit it or set isFinancial=false.
+3. If a single sentence contains multiple expenses (e.g. "spent 250 on swiggy and 40 on chai today"), extract EACH expense as a separate item.
+4. Resolve relative dates ("today", "yesterday", "2 days ago", "20 sept") into YYYY-MM-DD using today = ${todayIso}. Default to ${todayIso} if no date is mentioned.`,
+        prompt: `Extract financial expenses from these inputs:\n${JSON.stringify(chunk)}`,
+        temperature: 0.1,
+        abortSignal: AbortSignal.timeout(25000),
+      });
+
+      for (const item of object.expenses) {
+        if (!item.isFinancial || !item.amount || item.amount <= 0 || !item.note?.trim()) {
+          continue;
+        }
+
+        const matchedCategory = availableCategories.includes(item.category)
+          ? item.category
+          : "Other";
+        const validDate = /^\d{4}-\d{2}-\d{2}$/.test(item.date) ? item.date : todayIso;
+        const cleanKeyword = (item.keyword || "").toLowerCase().trim();
+
+        if (cleanKeyword.length >= 2 && matchedCategory !== "Other") {
+          learnedKeywordsToSave.push({ keyword: cleanKeyword, category: matchedCategory });
+        }
+
+        extracted.push({
+          date: validDate,
+          amount: Number(item.amount),
+          category: matchedCategory,
+          note: item.note.trim(),
+          raw: item.sourceText || item.note.trim(),
+          extractedKeyword: cleanKeyword || item.note.trim().toLowerCase(),
+        });
+      }
+    } catch (err) {
+      console.warn("Natural language AI extraction error:", err);
+    }
+  }
+
+  if (learnedKeywordsToSave.length > 0) {
+    await saveLearnedKeywordsBulk(learnedKeywordsToSave, userId);
+  }
+
+  return extracted;
 }

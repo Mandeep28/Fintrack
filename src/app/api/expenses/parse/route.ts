@@ -9,6 +9,7 @@ import {
   preloadKeywordsForUser,
   matchCategoryFromLoadedKeywords,
   batchClassifyWithAI,
+  extractNaturalLanguageExpenses,
 } from "@/lib/keywords";
 
 export const maxDuration = 60; // Allow up to 60 seconds for large bulk batch classification
@@ -49,6 +50,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ message: "Please provide text to parse" }, { status: 400 });
     }
 
+    if (rawText.length > 500_000) {
+      return NextResponse.json(
+        { message: "Input text exceeds maximum allowed size (500KB)" },
+        { status: 400 }
+      );
+    }
+
     // 1. Fetch user categories and preload all DB keywords in a single fast parallel query
     const [userCategories, loadedKeywords] = await Promise.all([
       prisma.category.findMany({
@@ -66,14 +74,36 @@ export async function POST(request: NextRequest) {
     const lines = rawText.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
     const parsedItems: ParsedExpenseResponse[] = [];
     const unknownItemsForAI: Array<{ index: number; note: string }> = [];
+    const naturalLanguageLines: string[] = [];
 
     let dbMatchedCount = 0;
+
+    // Heuristic to detect conversational prose / multi-expense sentences that should go to AI extraction
+    const isConversationalOrMultiExpense = (line: string): boolean => {
+      const lower = line.toLowerCase();
+      const wordCount = line.split(/\s+/).length;
+      if (wordCount > 8) return true;
+      if (/\b(and|also|then|plus)\b/i.test(lower) && (line.match(/\d+/g)?.length || 0) >= 2) {
+        return true;
+      }
+      return false;
+    };
 
     // 3. Ultra-fast in-memory matching against DB keywords (takes <15ms for 2000+ items)
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+
+      if (isConversationalOrMultiExpense(line)) {
+        naturalLanguageLines.push(line);
+        continue;
+      }
+
       const parsed = parseOneLiner(line);
-      if (!parsed) continue;
+      if (!parsed) {
+        // Non-matching line (could be natural language sentence or non-financial text)
+        naturalLanguageLines.push(line);
+        continue;
+      }
 
       const itemIndex = parsedItems.length;
 
@@ -109,14 +139,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (parsedItems.length === 0) {
-      return NextResponse.json(
-        { message: "Could not detect any expenses. Please check format (e.g. '12 nov 250 sagar ratna')" },
-        { status: 400 }
-      );
-    }
-
-    // 4. Send remaining unknown items to AI (deduplicated & chunked)
+    // 4. Send remaining unknown structured items to AI (deduplicated & chunked)
     let aiMatchedCount = 0;
     if (unknownItemsForAI.length > 0) {
       const aiResults = await batchClassifyWithAI(
@@ -134,6 +157,38 @@ export async function POST(request: NextRequest) {
           parsedItems[idx].matchedSource = "AI";
         }
       }
+    }
+
+    // 5. Extract natural language sentences/paragraphs via AI (ignores non-financial chatter)
+    if (naturalLanguageLines.length > 0) {
+      const nlExpenses = await extractNaturalLanguageExpenses(
+        naturalLanguageLines,
+        allAvailableCategories,
+        userId
+      );
+      for (const nlItem of nlExpenses) {
+        aiMatchedCount++;
+        parsedItems.push({
+          date: nlItem.date,
+          amount: nlItem.amount,
+          category: nlItem.category,
+          note: nlItem.note,
+          raw: nlItem.raw,
+          isAICategorized: true,
+          matchedKeyword: nlItem.extractedKeyword,
+          matchedSource: "AI",
+        });
+      }
+    }
+
+    if (parsedItems.length === 0) {
+      return NextResponse.json(
+        {
+          message:
+            "No financial expenses detected. Non-financial text was ignored — try e.g. 'spent 250 on swiggy today' or '12 nov 250 dinner'.",
+        },
+        { status: 400 }
+      );
     }
 
     return NextResponse.json({

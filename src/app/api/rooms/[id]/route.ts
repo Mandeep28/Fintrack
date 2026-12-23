@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { generateRoomInviteToken } from "@/lib/room-invite";
 
 export async function GET(
   req: Request,
@@ -45,7 +46,10 @@ export async function GET(
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
     }
 
-    return NextResponse.json(room);
+    return NextResponse.json({
+      ...room,
+      inviteToken: generateRoomInviteToken(roomId),
+    });
   } catch (error) {
     console.error("Fetch room details error:", error);
     return NextResponse.json({ message: "Internal Server Error" }, { status: 500 });

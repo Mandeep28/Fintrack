@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { verifyRoomInviteToken } from "@/lib/room-invite";
 
 export async function POST(
   req: Request,
@@ -14,6 +15,29 @@ export async function POST(
     }
 
     const { id: roomId } = await params;
+
+    const existingMembership = await prisma.roomMember.findUnique({
+      where: {
+        roomId_userId: {
+          roomId,
+          userId: session.user.id,
+        },
+      },
+    });
+
+    if (existingMembership) {
+      return NextResponse.json(existingMembership, { status: 200 });
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const token = typeof body?.token === "string" ? body.token : "";
+
+    if (!verifyRoomInviteToken(roomId, token)) {
+      return NextResponse.json(
+        { message: "Invalid or missing room invite token" },
+        { status: 403 }
+      );
+    }
 
     const room = await prisma.room.findUnique({
       where: { id: roomId },

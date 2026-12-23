@@ -30,5 +30,6 @@ declare module "next-auth/jwt" {
     role?: string | null;
     status?: string | null;
     picture?: string | null;
+    lastChecked?: number;
   }
 }

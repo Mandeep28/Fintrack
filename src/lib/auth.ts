@@ -161,6 +161,23 @@ export const authOptions: NextAuthOptions = {
         token.picture = user.image;
         token.role = user.role || "USER";
         token.status = user.status || "ACTIVE";
+        token.lastChecked = Date.now();
+      } else if (token.id) {
+        const now = Date.now();
+        // Periodically re-verify account status & role from DB (60s TTL) to revoke deactivated/deleted sessions
+        if (!token.lastChecked || now - token.lastChecked > 60 * 1000) {
+          const dbUser = await prisma.user.findUnique({
+            where: { id: token.id },
+            select: { status: true, role: true },
+          });
+          if (!dbUser || dbUser.status === "DEACTIVATED" || dbUser.status === "DELETED") {
+            token.status = "DEACTIVATED";
+          } else {
+            token.status = dbUser.status;
+            token.role = dbUser.role;
+          }
+          token.lastChecked = now;
+        }
       }
       if (trigger === "update" && session) {
         if (session.name) token.name = session.name;

@@ -39,6 +39,7 @@ export default function AdminTrashPage() {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
 
   // Permanent Delete Modal
+  const [nowMs] = useState(() => Date.now());
   const [permanentDeleteModal, setPermanentDeleteModal] = useState<{
     isOpen: boolean;
     user: UserItem | null;
@@ -111,7 +112,7 @@ export default function AdminTrashPage() {
     if (!deletedAt) return 0;
     const deletedTime = new Date(deletedAt).getTime();
     const expiryTime = deletedTime + 30 * 24 * 60 * 60 * 1000;
-    const diffMs = expiryTime - Date.now();
+    const diffMs = expiryTime - nowMs;
     return Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
   };
 

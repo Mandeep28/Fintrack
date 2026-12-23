@@ -9,9 +9,9 @@ const bulkExpenseSchema = z.object({
   expenses: z.array(
     z.object({
       amount: z.number().positive("Amount must be positive"),
-      category: z.string().min(1, "Category is required"),
-      note: z.string().optional().nullable(),
-      date: z.string(),
+      category: z.string().min(1, "Category is required").max(50),
+      note: z.string().max(500).optional().nullable(),
+      date: z.string().refine((val) => !isNaN(new Date(val).getTime()), "Invalid date format"),
       roomId: z.string().optional().nullable(),
     })
   ).min(1, "At least one expense must be provided"),
@@ -35,6 +35,27 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const { expenses } = bulkExpenseSchema.parse(body);
+
+    const roomIds = Array.from(
+      new Set(expenses.map((e) => e.roomId).filter((id): id is string => Boolean(id)))
+    );
+    if (roomIds.length > 0) {
+      const memberships = await prisma.roomMember.findMany({
+        where: {
+          userId: session.user.id,
+          roomId: { in: roomIds },
+        },
+        select: { roomId: true },
+      });
+      const allowedRooms = new Set(memberships.map((m) => m.roomId));
+      const unauthorizedRoom = roomIds.find((id) => !allowedRooms.has(id));
+      if (unauthorizedRoom) {
+        return NextResponse.json(
+          { message: "Forbidden: You are not a member of the specified room" },
+          { status: 403 }
+        );
+      }
+    }
 
     const result = await prisma.expense.createMany({
       data: expenses.map((exp) => ({

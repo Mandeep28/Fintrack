@@ -1,6 +1,12 @@
+import { generateObject } from "ai";
+import * as z from "zod";
+import { getAIProviderModel } from "@/lib/ai-provider";
+
 export interface FinancialAggregateData {
   currentMonthTotal: number;
   previousMonthTotal: number;
+  monthlyIncome: number;
+  savingsRatePct: number | null;
   topCategories: Array<{
     name: string;
     spent: number;
@@ -10,9 +16,9 @@ export interface FinancialAggregateData {
   goalsFundedThisMonth: number;
   activeGoalsCount: number;
   budgetDisciplineScore: number; // max 40
-  savingsVelocityScore: number;  // max 30
-  spendingStabilityScore: number;// max 30
-  baseScore: number;             // max 100
+  savingsVelocityScore: number; // max 30
+  spendingStabilityScore: number; // max 30
+  baseScore: number; // max 100
 }
 
 export interface FinancialInsightResult {
@@ -27,6 +33,13 @@ export interface FinancialInsightResult {
   insights: string[];
   isAI: boolean;
 }
+
+const financialInsightSchema = z.object({
+  score: z.number().min(0).max(100),
+  tier: z.enum(["Excellent", "Good", "Needs Attention", "High Risk"]),
+  summary: z.string(),
+  insights: z.array(z.string()).min(1).max(4),
+});
 
 function getTier(score: number): "Excellent" | "Good" | "Needs Attention" | "High Risk" {
   if (score >= 85) return "Excellent";
@@ -53,7 +66,7 @@ function generateAlgorithmicFallback(data: FinancialAggregateData): FinancialIns
       insights.push("Your spending is perfectly steady and tracking alongside last month's pace.");
     }
   } else {
-    insights.push(`You have tracked $${data.currentMonthTotal.toFixed(2)} in total expenses so far this month.`);
+    insights.push(`You have tracked ₹${data.currentMonthTotal.toFixed(2)} in total expenses so far this month.`);
   }
 
   // Insight 2: Category budget compliance
@@ -70,17 +83,27 @@ function generateAlgorithmicFallback(data: FinancialAggregateData): FinancialIns
   }
 
   // Insight 3: Goal contributions & savings velocity
-  if (data.goalsFundedThisMonth > 0) {
+  if (data.monthlyIncome > 0 && data.savingsRatePct !== null) {
+    const netSaved = data.monthlyIncome - data.currentMonthTotal;
+    if (netSaved >= 0) {
+      insights.push(
+        `You have a ${Math.round(data.savingsRatePct)}% savings rate this month (₹${netSaved.toFixed(2)} net saved from ₹${data.monthlyIncome.toFixed(2)} income).`
+      );
+    } else {
+      insights.push(
+        `Expenses exceed your ₹${data.monthlyIncome.toFixed(2)} monthly income by ₹${Math.abs(netSaved).toFixed(2)}. Trim discretionary spending.`
+      );
+    }
+  } else if (data.goalsFundedThisMonth > 0) {
     insights.push(
-      `You funded $${data.goalsFundedThisMonth.toFixed(2)} across ${data.activeGoalsCount} active savings goals this month.`
+      `You funded ₹${data.goalsFundedThisMonth.toFixed(2)} across ${data.activeGoalsCount} active savings goals this month.`
     );
   } else if (data.activeGoalsCount > 0) {
     insights.push(`You have ${data.activeGoalsCount} active goals. Allocate a small contribution to maintain momentum.`);
   } else {
-    insights.push("Set up a savings goal to start tracking progress toward future purchases or debt payoff.");
+    insights.push("Log your monthly income or set up a savings goal to track your true savings rate.");
   }
 
-  // Formulate summary
   let summary = "";
   if (score >= 85) {
     summary = "Outstanding financial momentum! Your expenses are well-controlled and savings velocity is strong.";
@@ -107,39 +130,17 @@ function generateAlgorithmicFallback(data: FinancialAggregateData): FinancialIns
 }
 
 export async function generateFinancialInsights(data: FinancialAggregateData): Promise<FinancialInsightResult> {
-  const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
-  const openAiKey = process.env.OPENAI_API_KEY?.trim();
-
-  // If no AI key provided, immediately return the local algorithmic insights
-  if (!openRouterKey && !openAiKey) {
+  const aiConfig = getAIProviderModel();
+  if (!aiConfig) {
     return generateAlgorithmicFallback(data);
   }
 
   try {
-    let endpoint = "";
-    let apiKey = "";
-    let model = process.env.AI_MODEL?.trim() || "gpt-4o-mini";
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-
-    if (openRouterKey) {
-      endpoint = "https://openrouter.ai/api/v1/chat/completions";
-      apiKey = openRouterKey;
-      headers["Authorization"] = `Bearer ${apiKey}`;
-      headers["HTTP-Referer"] = "https://fintrack.app";
-      headers["X-Title"] = "FinTrack Financial Analytics";
-      if (!process.env.AI_MODEL) {
-        model = "openrouter/free";
-      }
-    } else if (openAiKey) {
-      endpoint = "https://api.openai.com/v1/chat/completions";
-      apiKey = openAiKey;
-      headers["Authorization"] = `Bearer ${apiKey}`;
-    }
-
     const promptPayload = {
+      currency: "INR (₹)",
+      monthlyIncome: Number(data.monthlyIncome.toFixed(2)),
       currentMonthSpent: Number(data.currentMonthTotal.toFixed(2)),
+      savingsRatePct: data.savingsRatePct !== null ? Number(data.savingsRatePct.toFixed(1)) : null,
       previousMonthSpent: Number(data.previousMonthTotal.toFixed(2)),
       topCategories: data.topCategories.map((c) => ({
         category: c.name,
@@ -152,78 +153,34 @@ export async function generateFinancialInsights(data: FinancialAggregateData): P
       baselineCalculatedScore: Math.round(data.baseScore),
     };
 
-    const systemPrompt = `You are FinTrack AI, an encouraging and razor-sharp personal finance advisor.
-Analyze the user's monthly spending numbers and return a STRICT JSON object in this format:
-{
-  "score": number (0 to 100 based on the user's financial health, where 100 is ideal),
-  "tier": "Excellent" | "Good" | "Needs Attention" | "High Risk",
-  "summary": "2 concise, encouraging sentences analyzing the month's overall financial health and trends.",
-  "insights": [
-    "Insight 1 (specific to category changes or budget compliance)",
-    "Insight 2 (actionable advice or praise)",
-    "Insight 3 (goal or savings advisory)"
-  ]
-}
-Do NOT include markdown formatting or backticks around the json. Output pure valid JSON only.`;
-
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: `Here is the financial data for this month: ${JSON.stringify(promptPayload)}` },
-        ],
-        temperature: 0.3,
-        max_tokens: 350,
-      }),
-      signal: AbortSignal.timeout(8000), // 8-second safety timeout
+    const { object } = await generateObject({
+      model: aiConfig.model,
+      schema: financialInsightSchema,
+      system: `You are FinTrack AI, an encouraging and razor-sharp personal finance advisor.
+Analyze the user's monthly spending numbers.
+CRITICAL: All currency amounts are strictly in Indian Rupees (₹ / INR). Always use the ₹ symbol when referencing money and NEVER use $ or USD.
+Return a score (0-100), tier, a concise 2-sentence summary, and 3 actionable insights.`,
+      prompt: `Here is the financial data for this month:\n${JSON.stringify(promptPayload)}`,
+      temperature: 0.3,
+      abortSignal: AbortSignal.timeout(10000),
     });
 
-    if (!response.ok) {
-      console.warn(`AI Provider returned status ${response.status}. Falling back to algorithmic insights.`);
-      return generateAlgorithmicFallback(data);
-    }
-
-    const json = await response.json();
-    const content = json.choices?.[0]?.message?.content?.trim();
-
-    if (!content) {
-      return generateAlgorithmicFallback(data);
-    }
-
-    // Strip any accidental markdown formatting
-    const cleaned = content.replace(/^```json\s*/, "").replace(/^```\s*/, "").replace(/\s*```$/, "");
-    const parsed = JSON.parse(cleaned);
-
-    const score = Math.min(100, Math.max(0, typeof parsed.score === "number" ? Math.round(parsed.score) : Math.round(data.baseScore)));
-    const tier = ["Excellent", "Good", "Needs Attention", "High Risk"].includes(parsed.tier)
-      ? parsed.tier
-      : getTier(score);
-
-    const summary = typeof parsed.summary === "string" && parsed.summary.trim()
-      ? parsed.summary.trim()
-      : generateAlgorithmicFallback(data).summary;
-
-    const insights = Array.isArray(parsed.insights) && parsed.insights.length > 0
-      ? parsed.insights.map((item: any) => String(item).trim()).filter(Boolean).slice(0, 3)
-      : generateAlgorithmicFallback(data).insights;
+    const finalScore = Math.min(100, Math.max(0, Math.round(object.score)));
 
     return {
-      score,
-      tier,
+      score: finalScore,
+      tier: object.tier || getTier(finalScore),
       pillars: {
         budgetDiscipline: data.budgetDisciplineScore,
         savingsVelocity: data.savingsVelocityScore,
         spendingStability: data.spendingStabilityScore,
       },
-      summary,
-      insights,
+      summary: object.summary,
+      insights: object.insights.slice(0, 3),
       isAI: true,
     };
-  } catch (err) {
-    console.warn("AI generation encountered an error. Seamlessly falling back to local algorithm:", err);
+  } catch (error) {
+    console.error("Failed to generate AI financial insights, falling back to algorithm:", error);
     return generateAlgorithmicFallback(data);
   }
 }

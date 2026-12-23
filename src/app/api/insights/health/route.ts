@@ -3,39 +3,39 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateFinancialInsights, FinancialAggregateData } from "@/lib/ai";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
-export async function GET(request: NextRequest) {
+async function computeAndSaveHealth(userId: string, forceRefresh: boolean) {
   try {
-    const session = await getServerSession(authOptions);
+  // 1. If not forcing refresh, check for cached financial health record
+  if (!forceRefresh) {
+    const cached = await prisma.financialHealth.findUnique({
+      where: { userId },
+    });
 
-    if (!session?.user?.id) {
-      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
-    }
-
-    const userId = session.user.id;
-    const { searchParams } = new URL(request.url);
-    const forceRefresh = searchParams.get("refresh") === "true";
-
-    // 1. If not forcing refresh, check for cached financial health record
-    if (!forceRefresh) {
-      const cached = await prisma.financialHealth.findUnique({
-        where: { userId },
+    if (cached) {
+      return NextResponse.json({
+        success: true,
+        cached: true,
+        calculatedAt: cached.calculatedAt,
+        score: cached.score,
+        tier: cached.tier,
+        pillars: cached.pillars,
+        summary: cached.summary,
+        insights: cached.insights,
+        provider: "database",
       });
-
-      if (cached) {
-        return NextResponse.json({
-          success: true,
-          cached: true,
-          calculatedAt: cached.calculatedAt,
-          score: cached.score,
-          tier: cached.tier,
-          pillars: cached.pillars,
-          summary: cached.summary,
-          insights: cached.insights,
-          provider: "database",
-        });
-      }
     }
+  }
+
+  // Rate limit fresh AI health calculations: max 10 per 10 minutes per user
+  const rateCheck = checkRateLimit(`health_insights:${userId}`, {
+    limit: 10,
+    windowMs: 10 * 60 * 1000,
+  });
+  if (!rateCheck.success) {
+    return rateLimitResponse(rateCheck.reset);
+  }
 
     // 2. Compute fresh financial health score and insights
     const now = new Date();
@@ -59,6 +59,7 @@ export async function GET(request: NextRequest) {
       categories,
       activeGoals,
       monthlyContributions,
+      monthlyIncomes,
     ] = await Promise.all([
       // Current month expenses
       prisma.expense.findMany({
@@ -99,12 +100,23 @@ export async function GET(request: NextRequest) {
         },
         select: { amount: true },
       }),
+      // Current month income
+      prisma.income.findMany({
+        where: {
+          userId,
+          date: { gte: currentMonthStart, lte: currentMonthEnd },
+        },
+        select: { amount: true },
+      }),
     ]);
 
     // Calculate totals
     const currentMonthTotal = currentExpenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
     const previousMonthTotal = prevExpenses.reduce((sum, exp) => sum + Number(exp.amount), 0);
     const goalsFundedThisMonth = monthlyContributions.reduce((sum, c) => sum + Number(c.amount), 0);
+    const monthlyIncome = monthlyIncomes.reduce((sum, inc) => sum + Number(inc.amount), 0);
+    const savingsRatePct =
+      monthlyIncome > 0 ? ((monthlyIncome - currentMonthTotal) / monthlyIncome) * 100 : null;
 
     // Map spending by category for current month
     const categorySpentMap: Record<string, number> = {};
@@ -166,7 +178,13 @@ export async function GET(request: NextRequest) {
 
     // 2. Pillar 2: Savings Velocity (max 30 pts)
     let savingsVelocityScore = 15;
-    if (goalsFundedThisMonth > 0) {
+    if (savingsRatePct !== null) {
+      if (savingsRatePct >= 30) savingsVelocityScore = 30;
+      else if (savingsRatePct >= 20) savingsVelocityScore = 26;
+      else if (savingsRatePct >= 10) savingsVelocityScore = 20;
+      else if (savingsRatePct >= 0) savingsVelocityScore = 14;
+      else savingsVelocityScore = 6; // Spending exceeds income
+    } else if (goalsFundedThisMonth > 0) {
       savingsVelocityScore = 30;
     } else if (activeGoals.length > 0) {
       savingsVelocityScore = 20;
@@ -194,6 +212,8 @@ export async function GET(request: NextRequest) {
     const aggregatePayload: FinancialAggregateData = {
       currentMonthTotal,
       previousMonthTotal,
+      monthlyIncome,
+      savingsRatePct,
       topCategories,
       goalsFundedThisMonth,
       activeGoalsCount: activeGoals.length,
@@ -240,14 +260,33 @@ export async function GET(request: NextRequest) {
       isAI: result.isAI,
     });
   } catch (error) {
-    console.error("GET /api/insights/health error:", error);
+    console.error("Health insights error:", error);
     return NextResponse.json({ message: "Failed to generate health insights" }, { status: 500 });
   }
 }
 
-export async function POST(request: NextRequest) {
-  // Shortcut to force recomputation via POST
-  const fakeUrl = new URL(request.url);
-  fakeUrl.searchParams.set("refresh", "true");
-  return GET(new NextRequest(fakeUrl, { headers: request.headers }));
+export async function GET(_request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    }
+    return computeAndSaveHealth(session.user.id, false);
+  } catch (error) {
+    console.error("GET /api/insights/health error:", error);
+    return NextResponse.json({ message: "Failed to fetch health insights" }, { status: 500 });
+  }
+}
+
+export async function POST(_request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    }
+    return computeAndSaveHealth(session.user.id, true);
+  } catch (error) {
+    console.error("POST /api/insights/health error:", error);
+    return NextResponse.json({ message: "Failed to generate health insights" }, { status: 500 });
+  }
 }

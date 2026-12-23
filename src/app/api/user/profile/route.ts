@@ -8,7 +8,19 @@ const updateProfileSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters").max(50, "Name must be under 50 characters"),
   phoneNumber: z.string().trim().max(25, "Phone number is too long").optional().nullable(),
   bio: z.string().trim().max(300, "Bio cannot exceed 300 characters").optional().nullable(),
-  image: z.string().optional().nullable(),
+  image: z
+    .string()
+    .trim()
+    .max(500, "Image URL is too long")
+    .refine(
+      (val) =>
+        val === "" ||
+        val.startsWith("/uploads/avatars/") ||
+        val.startsWith("https://"),
+      "Image must be a valid HTTPS URL or uploaded avatar path"
+    )
+    .optional()
+    .nullable(),
 });
 
 export async function GET() {

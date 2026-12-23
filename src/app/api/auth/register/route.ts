@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import * as z from "zod";
 import { sendVerificationCodeEmail } from "@/lib/email";
@@ -9,8 +10,8 @@ const registerSchema = z
   .object({
     name: z.string().trim().min(2, "Name must be at least 2 characters"),
     email: z.string().trim().toLowerCase().email("Invalid email address"),
-    password: z.string().min(6, "Password must be at least 6 characters"),
-    confirmPassword: z.string().min(6, "Please confirm your password"),
+    password: z.string().min(8, "Password must be at least 8 characters"),
+    confirmPassword: z.string().min(8, "Please confirm your password"),
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: "Passwords do not match",
@@ -37,22 +38,15 @@ export async function POST(req: Request) {
       where: { email },
     });
 
-    if (existingUser && (existingUser.provider === "google" || !existingUser.password)) {
+    if (existingUser && (existingUser.provider === "google" || !existingUser.password || existingUser.isVerified)) {
       return NextResponse.json(
-        { message: "This account is registered with Google. Please use 'Sign in with Google' to continue." },
+        { message: "Unable to register with this email. If you already have an account, please sign in." },
         { status: 400 }
       );
     }
 
-    if (existingUser && existingUser.isVerified) {
-      return NextResponse.json(
-        { message: "An account with this email already exists. Please log in." },
-        { status: 400 }
-      );
-    }
-
-    // Generate random 6-digit verification code
-    const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+    // Generate cryptographically secure 6-digit verification code
+    const verificationCode = crypto.randomInt(100000, 1000000).toString();
     const verificationExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
     const hashedPassword = await bcrypt.hash(password, 10);
 

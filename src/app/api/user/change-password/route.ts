@@ -4,10 +4,17 @@ import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import * as z from "zod";
+import {
+  checkRateLimit,
+  rateLimitResponse,
+  isLockedOut,
+  recordFailedAttempt,
+  clearFailedAttempts,
+} from "@/lib/rate-limit";
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required"),
-  newPassword: z.string().min(6, "New password must be at least 6 characters"),
+  newPassword: z.string().min(8, "New password must be at least 8 characters"),
 });
 
 export async function POST(req: Request) {
@@ -17,11 +24,30 @@ export async function POST(req: Request) {
       return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
     }
 
+    const userId = session.user.id;
+    const rateCheck = checkRateLimit(`change_password:${userId}`, {
+      limit: 10,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rateCheck.success) {
+      return rateLimitResponse(rateCheck.reset);
+    }
+
+    const lockoutKey = `change_password_failed:${userId}`;
+    const lockoutStatus = isLockedOut(lockoutKey);
+    if (lockoutStatus.locked) {
+      const waitSeconds = Math.max(1, Math.ceil((lockoutStatus.lockedUntil - Date.now()) / 1000));
+      return NextResponse.json(
+        { message: `Too many failed attempts. Try again in ${waitSeconds} seconds.` },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json();
     const { currentPassword, newPassword } = changePasswordSchema.parse(body);
 
     const user = await prisma.user.findUnique({
-      where: { id: session.user.id },
+      where: { id: userId },
     });
 
     if (!user || !user.password) {
@@ -30,12 +56,20 @@ export async function POST(req: Request) {
 
     const isMatch = await bcrypt.compare(currentPassword, user.password);
     if (!isMatch) {
+      const attempt = recordFailedAttempt(lockoutKey, 5, 15 * 60 * 1000);
+      if (attempt.locked) {
+        return NextResponse.json(
+          { message: "Too many failed attempts. Password change locked for 15 minutes." },
+          { status: 429 }
+        );
+      }
       return NextResponse.json(
         { message: "Current password is incorrect" },
         { status: 400 }
       );
     }
 
+    clearFailedAttempts(lockoutKey);
     const hashedPassword = await bcrypt.hash(newPassword, 10);
 
     await prisma.user.update({

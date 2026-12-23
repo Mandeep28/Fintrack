@@ -6,9 +6,12 @@ import * as z from "zod";
 
 const expenseSchema = z.object({
   amount: z.number().positive("Amount must be positive"),
-  category: z.string().min(1, "Category is required"),
-  note: z.string().optional(),
-  date: z.string().transform((val) => new Date(val)),
+  category: z.string().min(1, "Category is required").max(50),
+  note: z.string().max(500).optional(),
+  date: z
+    .string()
+    .transform((val) => new Date(val))
+    .refine((d) => !isNaN(d.getTime()), "Invalid date format"),
 });
 
 // GET individual expense (optional, but good for completeness)

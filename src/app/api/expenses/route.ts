@@ -6,9 +6,12 @@ import * as z from "zod";
 
 const expenseSchema = z.object({
   amount: z.number().positive("Amount must be positive"),
-  category: z.string().min(1, "Category is required"),
-  note: z.string().optional(),
-  date: z.string().transform((val) => new Date(val)),
+  category: z.string().min(1, "Category is required").max(50),
+  note: z.string().max(500).optional(),
+  date: z
+    .string()
+    .transform((val) => new Date(val))
+    .refine((d) => !isNaN(d.getTime()), "Invalid date format"),
   roomId: z.string().optional().nullable(),
 });
 
@@ -149,6 +152,23 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const { amount, category, note, date, roomId } = expenseSchema.parse(body);
+
+    if (roomId) {
+      const membership = await prisma.roomMember.findUnique({
+        where: {
+          roomId_userId: {
+            roomId,
+            userId: session.user.id,
+          },
+        },
+      });
+      if (!membership) {
+        return NextResponse.json(
+          { message: "Forbidden: You are not a member of this room" },
+          { status: 403 }
+        );
+      }
+    }
 
     const expense = await prisma.expense.create({
       data: {

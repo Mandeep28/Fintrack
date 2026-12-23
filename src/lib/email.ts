@@ -6,6 +6,15 @@ interface SendCodeParams {
   name?: string | null;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function getTransporter() {
   const host = process.env.SMTP_HOST;
   const port = parseInt(process.env.SMTP_PORT || "587", 10);
@@ -37,7 +46,7 @@ export async function sendVerificationCodeEmail({ email, code, name }: SendCodeP
       <div style="background: #101623; border: 1px solid #1e293b; border-radius: 12px; padding: 28px; text-align: center;">
         <h2 style="color: #f8fafc; font-size: 20px; font-weight: 600; margin-top: 0;">Verify your email address</h2>
         <p style="color: #94a3b8; font-size: 14px; line-height: 1.6; margin-bottom: 24px;">
-          ${name ? `Hi <strong>${name}</strong>, ` : "Hello, "}
+          ${name ? `Hi <strong>${escapeHtml(name)}</strong>, ` : "Hello, "}
           welcome to FinTrack! Use the 6-digit verification code below to verify your account and get started.
         </p>
 
@@ -72,17 +81,23 @@ export async function sendVerificationCodeEmail({ email, code, name }: SendCodeP
       return { success: true, mode: "smtp" };
     } catch (error) {
       console.error("[Email Service] Failed to send via SMTP:", error);
-      console.log(`\n======================================================`);
-      console.log(`[DEV EMAIL FALLBACK] Verification Code for ${email}: ${code}`);
-      console.log(`======================================================\n`);
-      return { success: true, mode: "fallback", error: String(error) };
+      if (process.env.NODE_ENV === "development") {
+        console.log(`\n======================================================`);
+        console.log(`[DEV EMAIL FALLBACK] Verification Code for ${email}: ${code}`);
+        console.log(`======================================================\n`);
+        return { success: true, mode: "fallback", error: String(error) };
+      }
+      throw new Error("Failed to send verification email");
     }
   } else {
-    console.log(`\n======================================================`);
-    console.log(`[DEV EMAIL FALLBACK] Verification Code for ${email}: ${code}`);
-    console.log(`(Configure SMTP_HOST, SMTP_USER, SMTP_PASS in .env to send real emails)`);
-    console.log(`======================================================\n`);
-    return { success: true, mode: "console" };
+    if (process.env.NODE_ENV === "development") {
+      console.log(`\n======================================================`);
+      console.log(`[DEV EMAIL FALLBACK] Verification Code for ${email}: ${code}`);
+      console.log(`(Configure SMTP_HOST, SMTP_USER, SMTP_PASS in .env to send real emails)`);
+      console.log(`======================================================\n`);
+      return { success: true, mode: "console" };
+    }
+    throw new Error("Email service is not configured");
   }
 }
 
@@ -100,7 +115,7 @@ export async function sendPasswordResetEmail({ email, code, name }: SendCodePara
       <div style="background: #101623; border: 1px solid #1e293b; border-radius: 12px; padding: 28px; text-align: center;">
         <h2 style="color: #f8fafc; font-size: 20px; font-weight: 600; margin-top: 0;">Reset your password</h2>
         <p style="color: #94a3b8; font-size: 14px; line-height: 1.6; margin-bottom: 24px;">
-          ${name ? `Hi <strong>${name}</strong>, ` : "Hello, "}
+          ${name ? `Hi <strong>${escapeHtml(name)}</strong>, ` : "Hello, "}
           we received a request to reset your FinTrack account password. Use the 6-digit code below to verify your identity and set a new password.
         </p>
 
@@ -135,16 +150,22 @@ export async function sendPasswordResetEmail({ email, code, name }: SendCodePara
       return { success: true, mode: "smtp" };
     } catch (error) {
       console.error("[Email Service] Failed to send via SMTP:", error);
-      console.log(`\n======================================================`);
-      console.log(`[DEV EMAIL FALLBACK] Password Reset Code for ${email}: ${code}`);
-      console.log(`======================================================\n`);
-      return { success: true, mode: "fallback", error: String(error) };
+      if (process.env.NODE_ENV === "development") {
+        console.log(`\n======================================================`);
+        console.log(`[DEV EMAIL FALLBACK] Password Reset Code for ${email}: ${code}`);
+        console.log(`======================================================\n`);
+        return { success: true, mode: "fallback", error: String(error) };
+      }
+      throw new Error("Failed to send password reset email");
     }
   } else {
-    console.log(`\n======================================================`);
-    console.log(`[DEV EMAIL FALLBACK] Password Reset Code for ${email}: ${code}`);
-    console.log(`(Configure SMTP_HOST, SMTP_USER, SMTP_PASS in .env to send real emails)`);
-    console.log(`======================================================\n`);
-    return { success: true, mode: "console" };
+    if (process.env.NODE_ENV === "development") {
+      console.log(`\n======================================================`);
+      console.log(`[DEV EMAIL FALLBACK] Password Reset Code for ${email}: ${code}`);
+      console.log(`(Configure SMTP_HOST, SMTP_USER, SMTP_PASS in .env to send real emails)`);
+      console.log(`======================================================\n`);
+      return { success: true, mode: "console" };
+    }
+    throw new Error("Email service is not configured");
   }
 }

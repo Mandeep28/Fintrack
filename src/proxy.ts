@@ -16,27 +16,51 @@ export default withAuth(
       return NextResponse.redirect(new URL("/dashboard", request.url));
     }
 
-    // 2. CSRF Origin Verification for state-changing API routes
+    // 2. CSRF Origin / Referer / Sec-Fetch-Site Verification for state-changing API routes
     if (
       pathname.startsWith("/api/") &&
       !pathname.startsWith("/api/auth/") &&
       ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)
     ) {
       const origin = request.headers.get("origin");
+      const referer = request.headers.get("referer");
+      const secFetchSite = request.headers.get("sec-fetch-site");
       const host = request.headers.get("host") || request.headers.get("x-forwarded-host");
 
-      if (origin && host) {
-        try {
-          const originUrl = new URL(origin);
-          if (originUrl.host !== host) {
+      if (host) {
+        if (origin) {
+          try {
+            const originUrl = new URL(origin);
+            if (originUrl.host !== host) {
+              return NextResponse.json(
+                { message: "Cross-site request blocked: Origin mismatch" },
+                { status: 403 }
+              );
+            }
+          } catch (_e) {
             return NextResponse.json(
-              { message: "Cross-site request blocked: Origin mismatch" },
+              { message: "Invalid Origin header" },
               { status: 403 }
             );
           }
-        } catch (_e) {
+        } else if (referer) {
+          try {
+            const refererUrl = new URL(referer);
+            if (refererUrl.host !== host) {
+              return NextResponse.json(
+                { message: "Cross-site request blocked: Referer mismatch" },
+                { status: 403 }
+              );
+            }
+          } catch (_e) {
+            return NextResponse.json(
+              { message: "Invalid Referer header" },
+              { status: 403 }
+            );
+          }
+        } else if (secFetchSite && secFetchSite !== "same-origin") {
           return NextResponse.json(
-            { message: "Invalid Origin header" },
+            { message: "Cross-site request blocked" },
             { status: 403 }
           );
         }
@@ -105,6 +129,7 @@ export const config = {
     "/register",
     "/forgot-password",
     "/api/expenses/:path*",
+    "/api/income/:path*",
     "/api/rooms/:path*",
     "/api/goals/:path*",
     "/api/budgets/:path*",

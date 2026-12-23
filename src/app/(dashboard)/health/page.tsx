@@ -51,8 +51,9 @@ export default function FinancialHealthPage() {
         setLoading(true);
       }
 
-      const url = forceRefresh ? "/api/insights/health?refresh=true" : "/api/insights/health";
-      const res = await axios.get(url);
+      const res = forceRefresh
+        ? await axios.post("/api/insights/health")
+        : await axios.get("/api/insights/health");
 
       if (res.data?.success) {
         setData(res.data);

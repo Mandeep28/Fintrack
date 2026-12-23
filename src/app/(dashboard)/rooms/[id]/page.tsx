@@ -100,7 +100,8 @@ export default function RoomDetailPage({ params }: { params: Promise<{ id: strin
   }, [socket, roomId, invalidateRooms]);
 
   const handleShare = async () => {
-    const url = `${window.location.origin}/rooms/${roomId}/join`;
+    const tokenParam = room?.inviteToken ? `?token=${encodeURIComponent(room.inviteToken)}` : "";
+    const url = `${window.location.origin}/rooms/${roomId}/join${tokenParam}`;
 
     try {
       if (navigator.clipboard && window.isSecureContext) {

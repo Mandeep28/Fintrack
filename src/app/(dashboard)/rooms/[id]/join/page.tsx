@@ -1,19 +1,21 @@
 "use client";
 
 import { useEffect, useState, use } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import axios from "axios";
 import { Loader2, Users, AlertCircle } from "lucide-react";
 
 export default function JoinRoomPage({ params }: { params: Promise<{ id: string }> }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const token = searchParams.get("token") || "";
   const { id: roomId } = use(params);
   const [error, setError] = useState("");
 
   useEffect(() => {
     const joinRoom = async () => {
       try {
-        await axios.post(`/api/rooms/${roomId}/join`);
+        await axios.post(`/api/rooms/${roomId}/join`, { token });
         router.replace(`/rooms/${roomId}`);
       } catch (err: any) {
         if (err.response?.status === 400 || err.response?.data?.message?.includes("already a member")) {
@@ -26,7 +28,7 @@ export default function JoinRoomPage({ params }: { params: Promise<{ id: string 
     };
 
     if (roomId) joinRoom();
-  }, [roomId, router]);
+  }, [roomId, token, router]);
 
   if (error) {
     return (

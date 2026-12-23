@@ -11,6 +11,7 @@ export const useSocket = (roomId?: string) => {
     const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || (typeof window !== "undefined" ? window.location.origin : "http://localhost:3000");
     const socketInstance = io(socketUrl, {
       transports: ["websocket"],
+      withCredentials: true,
       reconnection: true,
       reconnectionAttempts: 10,
     });

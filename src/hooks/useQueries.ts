@@ -10,6 +10,7 @@ export const queryKeys = {
   roomDetail: (roomId: string) => ["room", roomId] as const,
   categories: () => ["categories"] as const,
   keywords: () => ["category-keywords"] as const,
+  income: (month?: string) => ["income", month || "current"] as const,
 };
 
 // Hook for expenses query (paginated or full)
@@ -122,6 +123,18 @@ export function useCategoryKeywordsQuery() {
   });
 }
 
+// Hook for monthly income
+export function useIncomeQuery(month?: string) {
+  return useQuery({
+    queryKey: queryKeys.income(month),
+    queryFn: async () => {
+      const url = month ? `/api/income?month=${month}` : "/api/income";
+      const res = await axios.get(url);
+      return res.data;
+    },
+  });
+}
+
 // Hook to access invalidation helpers
 export function useInvalidateData() {
   const queryClient = useQueryClient();
@@ -149,6 +162,9 @@ export function useInvalidateData() {
     },
     invalidateKeywords: () => {
       queryClient.invalidateQueries({ queryKey: ["category-keywords"] });
+    },
+    invalidateIncome: () => {
+      queryClient.invalidateQueries({ queryKey: ["income"] });
     },
   };
 }

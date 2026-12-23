@@ -16,10 +16,12 @@ import {
   Sparkles,
   ChevronRight,
   Clock,
+  Wallet,
 } from "lucide-react";
 import { formatCurrency, formatDate, cn } from "@/lib/utils";
 import Modal from "@/components/ui/Modal";
 import ActiveBudgetsWidget from "@/components/budget/ActiveBudgetsWidget";
+import CashflowWidget from "@/components/dashboard/CashflowWidget";
 import ChartSkeleton from "@/components/charts/ChartSkeleton";
 import AdminDashboardOverview from "@/components/admin/AdminDashboardOverview";
 import { getCategoryIcon, getCategoryColor } from "@/lib/icons";
@@ -28,6 +30,7 @@ import {
   useExpensesQuery,
   useBudgetsQuery,
   useGoalsQuery,
+  useIncomeQuery,
   useInvalidateData,
 } from "@/hooks/useQueries";
 
@@ -43,6 +46,11 @@ const ExpenseTrendChart = dynamic(
 // Dynamically import modals so form code is loaded only when needed
 const AddExpenseForm = dynamic(
   () => import("@/components/forms/AddExpenseForm"),
+  { ssr: false }
+);
+
+const AddIncomeForm = dynamic(
+  () => import("@/components/forms/AddIncomeForm"),
   { ssr: false }
 );
 
@@ -65,16 +73,20 @@ export default function DashboardPage() {
   const { data: rawExpenses, isLoading: expensesLoading } = useExpensesQuery({ limit: 50 });
   const { data: budgetsData, isLoading: budgetsLoading } = useBudgetsQuery(currentMonth);
   const { data: rawGoalsData, isLoading: goalsLoading } = useGoalsQuery();
-  const { invalidateExpenses } = useInvalidateData();
+  const { data: incomeData } = useIncomeQuery(currentMonth);
+  const { invalidateExpenses, invalidateIncome } = useInvalidateData();
 
   const loading = expensesLoading || budgetsLoading || goalsLoading;
 
   const expenses = useMemo(() => (Array.isArray(rawExpenses) ? rawExpenses : []), [rawExpenses]);
   const goalsData = useMemo(() => rawGoalsData?.goals || [], [rawGoalsData]);
+  const incomes = useMemo(() => incomeData?.incomes || [], [incomeData]);
+  const totalIncome = incomeData?.totalIncome || 0;
 
   // Single edit expense modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<any>(null);
+  const [isIncomeModalOpen, setIsIncomeModalOpen] = useState(false);
 
   // Budget exceeded alert modal
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
@@ -88,6 +100,17 @@ export default function DashboardPage() {
       invalidateExpenses();
     } catch (_err) {
       toast.error("Failed to delete expense");
+    }
+  };
+
+  const deleteIncome = async (id: string) => {
+    if (!confirm("Are you sure you want to delete this income entry?")) return;
+    try {
+      await axios.delete(`/api/income/${id}`);
+      toast.success("Income entry deleted");
+      invalidateIncome();
+    } catch (_err) {
+      toast.error("Failed to delete income entry");
     }
   };
 
@@ -182,6 +205,13 @@ export default function DashboardPage() {
             <span>Quick One-Liner (Bulk)</span>
           </Link>
           <button
+            onClick={() => setIsIncomeModalOpen(true)}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl font-semibold transition-all text-xs sm:text-sm cursor-pointer"
+          >
+            <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span>Add Income</span>
+          </button>
+          <button
             onClick={() => {
               setEditingExpense(null);
               setIsModalOpen(true);
@@ -215,6 +245,22 @@ export default function DashboardPage() {
         )}
       </Modal>
 
+      {/* Modal: Add Income */}
+      <Modal
+        isOpen={isIncomeModalOpen}
+        onClose={() => setIsIncomeModalOpen(false)}
+        title="Log Monthly Income"
+      >
+        {isIncomeModalOpen && (
+          <AddIncomeForm
+            onSuccess={() => {
+              setIsIncomeModalOpen(false);
+              invalidateIncome();
+            }}
+          />
+        )}
+      </Modal>
+
       {/* Modal: Exceeded Budgets Alert Breakdown */}
       {isAlertModalOpen && (
         <BudgetExceededModal
@@ -228,6 +274,15 @@ export default function DashboardPage() {
           }
         />
       )}
+
+      {/* Monthly Cashflow & Savings Rate */}
+      <CashflowWidget
+        totalIncome={totalIncome}
+        totalSpent={currentMonthSpent}
+        incomes={incomes}
+        onAddIncome={() => setIsIncomeModalOpen(true)}
+        onDeleteIncome={deleteIncome}
+      />
 
       {/* Top Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 sm:gap-4 md:gap-6">

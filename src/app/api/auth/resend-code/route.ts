@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import * as z from "zod";
 import { sendVerificationCodeEmail } from "@/lib/email";
@@ -37,18 +38,16 @@ export async function POST(req: Request) {
       where: { email },
     });
 
-    if (!user) {
-      return NextResponse.json({ message: "User not found" }, { status: 404 });
+    const genericResponse = {
+      success: true,
+      message: "If an unverified account exists with this email, a new verification code has been sent.",
+    };
+
+    if (!user || user.isVerified) {
+      return NextResponse.json(genericResponse, { status: 200 });
     }
 
-    if (user.isVerified) {
-      return NextResponse.json(
-        { message: "Account is already verified. You can sign in directly." },
-        { status: 400 }
-      );
-    }
-
-    const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const verificationCode = crypto.randomInt(100000, 1000000).toString();
     const verificationExpires = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
     await prisma.user.update({

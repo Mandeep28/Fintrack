@@ -10,7 +10,7 @@ import {
   CheckCircle2, 
   HelpCircle
 } from "lucide-react";
-import { BROAD_CATEGORIES, parseBulkText, ParsedExpense, detectCategory } from "@/lib/categorizer";
+import { BROAD_CATEGORIES, ParsedExpense, detectCategory } from "@/lib/categorizer";
 import { formatCurrency } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -23,19 +23,31 @@ export default function BulkExpenseForm({ onSuccess, roomId }: BulkExpenseFormPr
   const [rawText, setRawText] = useState("");
   const [parsedItems, setParsedItems] = useState<ParsedExpense[]>([]);
   const [isEditingMode, setIsEditingMode] = useState(false);
+  const [parsing, setParsing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const handleParse = () => {
+  const handleParse = async () => {
     if (!rawText.trim()) return;
-    const items = parseBulkText(rawText);
-    if (items.length === 0) {
-      setError("Could not parse any expenses. Please check format (e.g. '20 sept 250 dinner')");
-      return;
-    }
+    setParsing(true);
     setError("");
-    setParsedItems(items);
-    setIsEditingMode(true);
+    try {
+      const res = await axios.post("/api/expenses/parse", { text: rawText });
+      const items: ParsedExpense[] = res.data?.items || [];
+      if (items.length === 0) {
+        setError("No financial expenses detected. Please check your input.");
+        return;
+      }
+      setParsedItems(items);
+      setIsEditingMode(true);
+    } catch (err: any) {
+      setError(
+        err.response?.data?.message ||
+          "Could not parse any expenses. Please check format (e.g. 'spent 250 on swiggy today' or '20 sept 250 dinner')"
+      );
+    } finally {
+      setParsing(false);
+    }
   };
 
   const handleUpdateItem = (index: number, updates: Partial<ParsedExpense>) => {
@@ -86,7 +98,7 @@ export default function BulkExpenseForm({ onSuccess, roomId }: BulkExpenseFormPr
     }
   };
 
-  const exampleText = `20 sept 250 dinner\n20 sept 58 rapido\nyesterday 1200 dmart\ntrain ticket 450\n80 chai`;
+  const exampleText = `Spent 250 on Swiggy dinner and 40 on chai today\n20 sept 58 rapido\nyesterday 1200 dmart groceries\nPaid 450 for train ticket`;
 
   return (
     <div className="space-y-6">
@@ -124,19 +136,28 @@ export default function BulkExpenseForm({ onSuccess, roomId }: BulkExpenseFormPr
           <div className="p-3 bg-secondary/40 border border-border rounded-2xl flex items-start gap-2.5 text-xs text-muted-foreground">
             <HelpCircle className="w-4 h-4 text-primary shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-foreground mb-0.5">Format Tips:</p>
-              <p>Works in any order: <code className="text-primary font-bold">Date Amount Note</code> or <code className="text-primary font-bold">Note Amount</code>. Dates can be <code className="text-primary font-bold">yesterday</code>, <code className="text-primary font-bold">20 sept</code>, <code className="text-primary font-bold">20/09</code>, or left blank to default to today.</p>
+              <p className="font-semibold text-foreground mb-0.5">Natural Language &amp; One-Liners Supported:</p>
+              <p>Type plain English like <code className="text-primary font-bold">spent 250 on swiggy and 40 on chai today</code> or quick lines like <code className="text-primary font-bold">20 sept 250 dinner</code>. Non-financial text is automatically ignored.</p>
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleParse}
-            disabled={!rawText.trim()}
+            disabled={!rawText.trim() || parsing}
             className="w-full bg-primary hover:bg-primary/90 disabled:opacity-40 text-primary-foreground font-bold py-3.5 rounded-2xl shadow-lg shadow-primary/20 transition-all flex items-center justify-center gap-2 text-sm cursor-pointer"
           >
-            <Sparkles className="w-4 h-4" />
-            Parse & Review Expenses
+            {parsing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Analyzing with FinTrack AI...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" />
+                Parse &amp; Review Expenses
+              </>
+            )}
           </button>
         </div>
       ) : (
